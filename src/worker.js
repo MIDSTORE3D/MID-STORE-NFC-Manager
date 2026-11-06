@@ -1,0 +1,109 @@
+const encoder = new TextEncoder();
+const COOKIE = 'midstore_session';
+const SESSION_DAYS = 7;
+const ITERATIONS = 260000;
+const json = (data, status=200, headers={}) => new Response(JSON.stringify(data), { status, headers: {'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff', ...headers} });
+const err = (message, status=400) => json({error:message},status);
+const hex = bytes => Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+const randomHex = n => hex(crypto.getRandomValues(new Uint8Array(n)));
+const sha = async s=>hex(new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(s))));
+async function passwordHash(password,salt,iters=ITERATIONS){
+ const key = await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveBits']);
+ return hex(new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',salt:encoder.encode(salt),iterations:iters,hash:'SHA-256'},key,256)));
+}
+function constantTimeEqual(a,b) { if (a.length!==b.length) return false; let diff=0;for(let i=0;i<a.length;i++)diff|=a.charCodeAt(i)^b.charCodeAt(i);return diff===0; }
+function cookie(value,expires=SESSION_DAYS*86400){return `${COOKIE}=${value}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${expires}`;}
+function getCookie(req){const s=req.headers.get('cookie')||'';return s.split(';').map(x=>x.trim()).find(x=>x.startsWith(COOKIE+'='))?.slice(COOKIE.length+1)||'';}
+async function currentUser(req,env){const token=getCookie(req);if(!/^[a-f0-9]{64}$/.test(token))return null;const h=await sha(token);return await env.DB.prepare(`SELECT u.id,u.username,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at > datetime('now') AND u.active=1`).bind(h).first();}
+function safeMutation(req){const origin=req.headers.get('origin');return origin===new URL(req.url).origin && req.headers.get('x-midstore-request')==='1';}
+async function body(req){const b=await req.text();if(b.length>4096)throw new Error('Dados muito grandes.');return JSON.parse(b||'{}');}
+async function limited(env,key,limit,seconds){const now=Math.floor(Date.now()/1000);const prev=await env.DB.prepare('SELECT count,window_start FROM attempts WHERE key=?').bind(key).first();if(!prev || now-prev.window_start>=seconds){await env.DB.prepare('INSERT INTO attempts(key,count,window_start) VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET count=1,window_start=excluded.window_start').bind(key,now).run();return false;}if(prev.count>=limit)return true;await env.DB.prepare('UPDATE attempts SET count=count+1 WHERE key=?').bind(key).run();return false;}
+function security(res){const headers=new Headers(res.headers);headers.set('x-content-type-options','nosniff');headers.set('referrer-policy','no-referrer');headers.set('x-frame-options','DENY');headers.set('content-security-policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");return new Response(res.body,{status:res.status,statusText:res.statusText,headers});}
+async function api(req,env,url){
+ const path=url.pathname,method=req.method;
+ if(method!=='GET'&&!safeMutation(req))return err('Origem ou requisição não autorizada.',403);
+ if(path==='/api/setup'&&method==='POST'){
+  if(!env.BOOTSTRAP_TOKEN)return err('Configure BOOTSTRAP_TOKEN no Worker.',503);
+  if(await env.DB.prepare('SELECT id FROM users LIMIT 1').first())return err('Instalação já configurada.',409);
+  if(await limited(env,'setup',6,3600))return err('Muitas tentativas.',429);
+  const b=await body(req);
+  if(typeof b.token!=='string'||!constantTimeEqual(b.token,env.BOOTSTRAP_TOKEN))return err('Token de instalação incorreto.',403);
+  if(!/^[a-z0-9._-]{3,32}$/i.test(b.username||'')||typeof b.password!=='string'||b.password.length<12||b.password.length>128)return err('Usuário inválido ou senha com menos de 12 caracteres.',400);
+  const salt=randomHex(16),id=crypto.randomUUID(),hash=await passwordHash(b.password,salt);
+  await env.DB.prepare('INSERT INTO users(id,username,salt,hash,iterations,role) VALUES (?,?,?,?,?,?)').bind(id,b.username,salt,hash,ITERATIONS,'admin').run();
+  return json({ok:true});
+ }
+ if(path==='/api/login'&&method==='POST'){
+  if(await limited(env,`login:${req.headers.get('cf-connecting-ip')||'unknown'}`,15,900))return err('Muitas tentativas. Tente mais tarde.',429);
+  const b=await body(req);if(typeof b.username!=='string'||typeof b.password!=='string')return err('Credenciais inválidas.',401);
+  const u=await env.DB.prepare('SELECT * FROM users WHERE username=? AND active=1').bind(b.username).first();
+  const check=u?await passwordHash(b.password,u.salt,u.iterations):'';
+  if(!u||!constantTimeEqual(check,u.hash))return err('Usuário ou senha inválidos.',401);
+  const token=randomHex(32),tokenHash=await sha(token);
+  await env.DB.prepare(`INSERT INTO sessions(token_hash,user_id,expires_at) VALUES (?,?,datetime('now','+7 days'))`).bind(tokenHash,u.id).run();
+  return json({ok:true,username:u.username,role:u.role},200,{'set-cookie':cookie(token)});
+ }
+ const u=await currentUser(req,env);
+ if(!u)return err('Entre com sua conta.',401);
+ if(path==='/api/me'&&method==='GET')return json({username:u.username,role:u.role});
+ if(path==='/api/logout'&&method==='POST'){
+  const token=getCookie(req);if(token)await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha(token)).run();
+  return json({ok:true},200,{'set-cookie':cookie('',0)});
+ }
+ if(path==='/api/cartridge'&&method==='GET'){
+  const id=(url.searchParams.get('id')||'').toUpperCase();if(!/^[A-F0-9]{32}$/.test(id))return err('RG inválido.');
+  const c=await env.DB.prepare('SELECT id,game,status,created_at,activated_at FROM cartridges WHERE id=?').bind(id).first();return c?json({cartridge:c}):err('Cartucho não cadastrado.',404);
+ }
+ if(path==='/api/cartridges'&&method==='GET'){
+  const rows=await env.DB.prepare('SELECT id,game,status,created_at,activated_at FROM cartridges ORDER BY created_at DESC LIMIT 100').all();return json({cartridges:rows.results});
+ }
+ if(path==='/api/activate'&&method==='POST'){
+  const b=await body(req),id=(b.id||'').toUpperCase();if(!/^[A-F0-9]{32}$/.test(id))return err('RG inválido.');
+  const result=await env.DB.prepare(`UPDATE cartridges SET status='active',activated_at=CURRENT_TIMESTAMP,activated_by=? WHERE id=? AND status='blocked'`).bind(u.id,id).run();
+  if(!result.meta.changes)return err('Cartucho inexistente ou já ativado.',409);
+  await env.DB.prepare('INSERT INTO audit(user_id,cartridge_id,action) VALUES (?,?,?)').bind(u.id,id,'activate').run();
+  return json({ok:true});
+ }
+ if(path==='/api/history'&&method==='GET'){
+  const rows=await env.DB.prepare(`SELECT a.created_at,a.action,a.cartridge_id,u.username,c.game FROM audit a LEFT JOIN users u ON a.user_id=u.id LEFT JOIN cartridges c ON c.id=a.cartridge_id ORDER BY a.id DESC LIMIT 50`).all();return json({history:rows.results});
+ }
+ if(u.role!=='admin')return err('Somente administrador.',403);
+ if(path==='/api/create'&&method==='POST'){
+  const b=await body(req);if(typeof b.game!=='string'||!/^.{1,100}$/u.test(b.game.trim()))return err('Informe o nome do jogo.');
+  const id=randomHex(16).toUpperCase();await env.DB.prepare('INSERT INTO cartridges(id,game) VALUES (?,?)').bind(id,b.game.trim()).run();
+  return json({cartridge:{id,game:b.game.trim(),status:'blocked'},link:`${url.origin}/c/${id}`},201);
+ }
+ if(path==='/api/revoke'&&method==='POST'){
+  const b=await body(req),id=(b.id||'').toUpperCase();if(!/^[A-F0-9]{32}$/.test(id))return err('RG inválido.');
+  const result=await env.DB.prepare(`UPDATE cartridges SET status='blocked',activated_at=NULL,activated_by=NULL WHERE id=? AND status='active'`).bind(id).run();
+  if(!result.meta.changes)return err('Cartucho inexistente ou já bloqueado.',409);
+  await env.DB.prepare('INSERT INTO audit(user_id,cartridge_id,action) VALUES (?,?,?)').bind(u.id,id,'revoke').run();return json({ok:true});
+ }
+ if(path==='/api/sellers'&&method==='POST'){
+  const b=await body(req);if(!/^[a-z0-9._-]{3,32}$/i.test(b.username||'')||typeof b.password!=='string'||b.password.length<12||b.password.length>128)return err('Usuário inválido ou senha com menos de 12 caracteres.');
+  const salt=randomHex(16),id=crypto.randomUUID(),hash=await passwordHash(b.password,salt);
+  try{await env.DB.prepare('INSERT INTO users(id,username,salt,hash,iterations,role) VALUES (?,?,?,?,?,?)').bind(id,b.username,salt,hash,ITERATIONS,'seller').run();}catch{return err('Esse nome de usuário já existe.',409)}
+  return json({ok:true});
+ }
+ return err('Rota não encontrada.',404);
+}
+function escapeHTML(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+async function launch(env,id){
+ const c=await env.DB.prepare('SELECT game,status FROM cartridges WHERE id=?').bind(id).first();
+ if(!c)return new Response('Cartucho desconhecido.',{status:404,headers:{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'}});
+ if(c.status!=='active')return new Response(`<!doctype html><html lang="pt-br"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cartucho bloqueado</title><style>body{font:17px system-ui;background:#101827;color:white;padding:3rem 1rem;text-align:center}main{max-width:380px;margin:auto}h1{color:#fbbf24}</style><main><h1>Cartucho não ativado</h1><p>O lojista precisa desbloquear este cartucho após a compra.</p></main></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}});
+ if(env.GAME_BASE_URL){
+  const target=new URL(env.GAME_BASE_URL);target.searchParams.set('jogo',c.game);return Response.redirect(target.toString(),302);
+ }
+ return new Response(`<!doctype html><html lang="pt-br"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cartucho ativado</title><style>body{font:17px system-ui;background:#101827;color:white;padding:3rem 1rem;text-align:center}main{max-width:380px;margin:auto}h1{color:#34d399}</style><main><h1>Cartucho ativado!</h1><p>Jogo: ${escapeHTML(c.game)}</p><p>O administrador ainda precisa configurar a URL do Servidor-GBA.</p></main></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}});
+}
+export default { async fetch(req,env){
+ try{
+  const url=new URL(req.url);let result;
+  if(url.pathname.startsWith('/api/'))result=await api(req,env,url);
+  else if(/^\/c\/[A-Fa-f0-9]{32}\/?$/.test(url.pathname)&&req.method==='GET')result=await launch(env,url.pathname.split('/')[2].toUpperCase());
+  else if(url.pathname.startsWith('/c/'))result=err('RG inválido.',404);
+  else result=await env.ASSETS.fetch(req);
+  return security(result);
+ }catch(e){console.error('Worker error',e);return security(err(e instanceof SyntaxError?'JSON inválido.':'Não foi possível concluir a operação.',500));}
+ }};
