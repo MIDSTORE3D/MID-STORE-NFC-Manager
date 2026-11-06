@@ -78,3 +78,13 @@ src/worker.js         API privada, login, ativação e URL de cada cartucho
 schema.sql            Tabelas do D1
 wrangler.jsonc        Configuração Cloudflare
 ```
+
+## v1.1 — Gerenciamento de lojistas
+
+Na aba **Admin**, há uma lista de até 200 lojistas, com situação, data de cadastro, quantidade de cartuchos ativados e última ativação. O administrador pode bloquear/reativar contas e redefinir senhas. Bloquear ou redefinir senha revoga sessões existentes. Alterações administrativas ficam registradas na tabela `audit`.
+
+**Não é necessário alterar o banco SQL** para atualizar da versão anterior; a funcionalidade usa as tabelas já existentes.
+
+Para atualizar: substitua os arquivos alterados no repositório GitHub. A implantação automática do Worker deve aplicar as mudanças. Confira os logs, entre como administrador e abra a aba Admin.
+
+**Segurança operacional:** distribua senhas temporárias em canal privado, sem compartilhar senhas em mensagens públicas; o cadastro de lojista continua reservado ao administrador. A redefinição usa campo de senha mascarado. Para produção, recomendamos troca obrigatória de senha no primeiro login e paginação acima de 200 lojistas.
