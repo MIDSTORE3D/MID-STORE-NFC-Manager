@@ -25,13 +25,49 @@ $('#scan-button').addEventListener('click',async()=>{
  reader.onreadingerror=()=>notify('Falha ao ler tag. Tente novamente.',true);
  try{await reader.scan();}catch(e){stopScan();notify('Não foi possível iniciar NFC: '+e.message,true);}
 });
-const tabs=[...document.querySelectorAll('[data-tab]')];function switchTab(name){stopScan();tabs.forEach(b=>b.classList.toggle('active',b.dataset.tab===name));for(const t of ['scan','list','history','admin'])$('#'+t+'-panel').classList.toggle('hidden',t!==name);if(name==='list')loadList();if(name==='history')loadHistory();}
+const tabs=[...document.querySelectorAll('[data-tab]')];function switchTab(name){stopScan();tabs.forEach(b=>b.classList.toggle('active',b.dataset.tab===name));for(const t of ['scan','list','history','admin'])$('#'+t+'-panel').classList.toggle('hidden',t!==name);if(name==='list')loadList();if(name==='history')loadHistory();if(name==='admin')loadSellers();}
 tabs.forEach(b=>b.addEventListener('click',()=>switchTab(b.dataset.tab)));
 async function loadList(){try{const d=await request('cartridges');const wrap=$('#cart-list');wrap.replaceChildren();if(!d.cartridges.length)wrap.append(node('p','muted','Nenhum cartucho.'));for(const c of d.cartridges){const entry=node('div','record'),left=node('div');left.append(node('strong','',c.game),node('small','mono',c.id));const pill=node('span','pill'+(c.status==='active'?' ok':''),c.status==='active'?'Ativo':'Bloqueado');entry.append(left,pill);wrap.append(entry);}}catch(e){notify(e.message,true)}}
-async function loadHistory(){try{const d=await request('history');const wrap=$('#history-list');wrap.replaceChildren();if(!d.history.length)wrap.append(node('p','muted','Sem operações.'));for(const h of d.history){const entry=node('div','record'),left=node('div');left.append(node('strong','',`${h.action==='activate'?'Ativação':'Bloqueio'} • ${h.game||'Cartucho'}`),node('small','',`${h.username||'Sistema'} · ${h.created_at} UTC`),node('small','mono',h.cartridge_id||''));entry.append(left);wrap.append(entry);}}catch(e){notify(e.message,true)}}
+async function loadHistory(){try{const d=await request('history');const wrap=$('#history-list');wrap.replaceChildren();if(!d.history.length)wrap.append(node('p','muted','Sem operações.'));for(const h of d.history){const entry=node('div','record'),left=node('div');left.append(node('strong','',`${h.action==='activate'?'Ativação • '+(h.game||'Cartucho'):h.action==='revoke'?'Bloqueio • '+(h.game||'Cartucho'):h.action.startsWith('seller_enabled:')?'Conta reativada • '+h.action.slice(15):h.action.startsWith('seller_disabled:')?'Conta bloqueada • '+h.action.slice(16):h.action.startsWith('seller_password_reset:')?'Senha redefinida • '+h.action.slice(22):h.action}`),node('small','',`${h.username||'Sistema'} · ${h.created_at} UTC`),node('small','mono',h.cartridge_id||''));entry.append(left);wrap.append(entry);}}catch(e){notify(e.message,true)}}
 $('#create-form').addEventListener('submit',async e=>{e.preventDefault();try{const g=await request('create','POST',{game:$('#game-input').value.trim()});$('#generated-link').textContent=g.link;$('#generated').classList.remove('hidden');$('#game-input').value='';reloadCounts();notify('RG gerado! Grave o link na tag NFC.');}catch(e){notify(e.message,true)}});
 $('#copy-link').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('#generated-link').textContent);notify('Link copiado!')}catch{notify('Não foi possível copiar.',true)}});
-$('#seller-form').addEventListener('submit',async e=>{e.preventDefault();try{await request('sellers','POST',{username:$('#seller-name').value.trim(),password:$('#seller-pass').value});$('#seller-form').reset();notify('Lojista criado!')}catch(e){notify(e.message,true)}});
+async function loadSellers(){
+ const wrap=$('#seller-list');wrap.replaceChildren(node('p','muted','Carregando contas…'));
+ try{
+  const d=await request('sellers');wrap.replaceChildren();
+  if(!d.sellers.length){wrap.append(node('p','muted','Nenhum lojista cadastrado.'));return;}
+  for(const seller of d.sellers){
+   const entry=node('div','seller-entry');
+   const line=node('div','detail-top');const info=node('div');
+   info.append(node('strong','',seller.username),node('small','',`Cadastro: ${seller.created_at} UTC`),node('small','',`Cartuchos ativados: ${seller.activations} · Última ativação: ${seller.last_activation||'Nenhuma'}`));
+   line.append(info,node('span','pill'+(seller.active?' ok':''),seller.active?'Ativo':'Bloqueado'));entry.append(line);
+   const actions=node('div','seller-actions');
+   const toggle=node('button',seller.active?'danger':'',''+(seller.active?'Bloquear conta':'Reativar conta'));
+   toggle.type='button';toggle.addEventListener('click',async()=>{
+    if(!confirm(`${seller.active?'Bloquear':'Reativar'} o acesso do lojista ${seller.username}?`))return;
+    toggle.disabled=true;try{await request('sellers/status','POST',{id:seller.id,active:!seller.active});notify('Situação da conta atualizada.');await loadSellers();await loadHistoryIfVisible();}catch(e){notify(e.message,true);toggle.disabled=false;}
+   });
+   const reset=node('button','','Redefinir senha');reset.type='button';
+   const resetBox=node('div','seller-reset hidden');
+   const password=document.createElement('input');password.type='password';password.autocomplete='new-password';password.minLength=12;password.maxLength=128;password.placeholder='Nova senha (mínimo 12 caracteres)';password.setAttribute('aria-label','Nova senha de '+seller.username);
+   const confirmReset=node('button','','Salvar nova senha');confirmReset.type='button';
+   const cancelReset=node('button','','Cancelar');cancelReset.type='button';
+   reset.addEventListener('click',()=>{resetBox.classList.remove('hidden');password.focus();});
+   cancelReset.addEventListener('click',()=>{password.value='';resetBox.classList.add('hidden');});
+   confirmReset.addEventListener('click',async()=>{
+    if(password.value.length<12||password.value.length>128){notify('Senha deve ter de 12 a 128 caracteres.',true);return;}
+    if(!confirm(`Confirmar redefinição da senha de ${seller.username}?`))return;
+    confirmReset.disabled=true;try{await request('sellers/password','POST',{id:seller.id,password:password.value});password.value='';resetBox.classList.add('hidden');notify('Senha redefinida. Informe-a ao lojista por um canal seguro.');}catch(e){notify(e.message,true)}finally{confirmReset.disabled=false;}
+   });
+   resetBox.append(password,confirmReset,cancelReset);
+   actions.append(toggle,reset);entry.append(resetBox);
+entry.append(actions);wrap.append(entry);
+  }
+ }catch(e){wrap.replaceChildren();notify(e.message,true);}
+}
+async function loadHistoryIfVisible(){if(!$('#history-panel').classList.contains('hidden'))await loadHistory();}
+$('#refresh-sellers').addEventListener('click',loadSellers);
+$('#seller-form').addEventListener('submit',async e=>{e.preventDefault();try{await request('sellers','POST',{username:$('#seller-name').value.trim(),password:$('#seller-pass').value});$('#seller-form').reset();loadSellers();notify('Lojista criado!')}catch(e){notify(e.message,true)}});
 $('#revoke-form').addEventListener('submit',async e=>{e.preventDefault();const id=$('#revoke-id').value.trim().toUpperCase();if(!confirm('Revogar acesso deste cartucho?'))return;try{await request('revoke','POST',{id});$('#revoke-form').reset();reloadCounts();notify('Cartucho bloqueado.')}catch(e){notify(e.message,true)}});
 try{const me=await request('me');signedIn(me)}catch{signedOut()}
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
