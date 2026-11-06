@@ -1,7 +1,7 @@
 const encoder = new TextEncoder();
 const COOKIE = 'midstore_session';
 const SESSION_DAYS = 7;
-const ITERATIONS = 260000;
+const ITERATIONS = 100000;
 const json = (data, status=200, headers={}) => new Response(JSON.stringify(data), { status, headers: {'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff', ...headers} });
 const err = (message, status=400) => json({error:message},status);
 const hex = bytes => Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
