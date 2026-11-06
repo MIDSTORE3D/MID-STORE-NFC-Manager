@@ -27,7 +27,7 @@ function security(res,kind='app'){
  const pageCsp="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
  // O SkyEmu original possui JavaScript e CSS embutidos e carrega o motor de suas origens oficiais.
  // Manter esta política separada da política mais estrita aplicada ao painel administrativo.
- const gbaCsp="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://raw.githubusercontent.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://cdn.jsdelivr.net https://raw.githubusercontent.com; img-src 'self' data: blob:; worker-src 'self' blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+ const gbaCsp="default-src 'self'; script-src 'self' blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://raw.githubusercontent.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://cdn.jsdelivr.net https://raw.githubusercontent.com; img-src 'self' data: blob:; worker-src 'self' blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
  headers.set('content-security-policy',kind==='gba'?gbaCsp:(kind==='cart'?pageCsp:appCsp));
  if(kind==='gba' || kind==='cart')headers.set('cache-control','private, no-store');
  return new Response(res.body,{status:res.status,statusText:res.statusText,headers});
