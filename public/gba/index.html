@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#10131b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="./manifest.webmanifest">
+<title>Servidor-GBA · SkyEmu</title>
+<style>
+:root{color-scheme:dark;--bg:#10131b;--panel:#202434;--fg:#f3f4ff;--accent:#9489ed}
+*{box-sizing:border-box}
+html,body{width:100%;height:100%;margin:0;overflow:hidden;background:var(--bg);overscroll-behavior:none}
+body{font:14px/1.45 system-ui,-apple-system,Segoe UI,Arial,sans-serif;color:var(--fg);user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+#canvas{position:fixed;inset:0;display:block;width:100vw;height:100dvh;background:#07080d;touch-action:none}
+/* Bloqueia apenas o botão nativo de escolha de ROMs.
+   No modo ?configurar=1, libera o menu interno do SkyEmu para manutenção. */
+#menuShield{position:fixed;top:max(2px,env(safe-area-inset-top));left:max(2px,env(safe-area-inset-left));z-index:25;width:56px;height:46px;background:#202020;pointer-events:auto;touch-action:none}
+#menuShield[hidden]{display:none!important}
+#loading{position:fixed;z-index:30;inset:0;display:grid;place-content:center;gap:14px;padding:22px;text-align:center;background:#0e101ae8}
+#loading[hidden]{display:none!important}
+#loading h1{font-size:19px;line-height:1.3;margin:0}
+#loading p{max-width:390px;line-height:1.5;color:#c5c4da;margin:0 auto;overflow-wrap:anywhere}
+#loading button{padding:10px 12px;border:0;border-radius:9px;background:var(--accent);color:#100e21;font-weight:700;cursor:pointer}
+#loading .actions{display:flex;justify-content:center;gap:10px;flex-wrap:wrap}
+#loading button.secondary{background:#353a54;color:#f6f6ff}
+#loading progress{width:min(320px,76vw);height:7px;accent-color:#9b8ff7;margin:0 auto}
+#loading progress[hidden]{display:none}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+<!--
+ SkyEmu (C) 2021 Skyler "Sky" Saleh, MIT License.
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+ The above copyright notice and this permission notice shall be included in
+ all copies or substantial portions of the Software.
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
+ Source: https://github.com/skylersaleh/SkyEmu
+ Build reference: SkyEmu gh-pages commit 155cb39a6ec3e32d2fe92b3e2f6c31333b87bd56
+-->
+</head>
+<body>
+<canvas id="canvas" tabindex="0" aria-label="Emulador SkyEmu Game Boy Advance" oncontextmenu="event.preventDefault()"></canvas>
+<div id="menuShield" aria-hidden="true"></div>
+<section id="loading" aria-live="polite">
+<h1>Servidor-GBA · SkyEmu</h1>
+<p id="loadStatus">Preparando o emulador...</p>
+<progress id="progress" hidden></progress>
+<div class="actions"><button type="button" id="retry" hidden>Recarregar</button></div>
+</section>
+<script>
+'use strict';
+const $=s=>document.querySelector(s);
+const opts=new URLSearchParams(location.search);
+const modoConfiguracao=opts.get('configurar')==='1';
+if(modoConfiguracao)document.querySelector('#menuShield').hidden=true;
+// SkyEmu compilado, mantido intacto; menu nativo parcialmente encoberto no modo NFC.
+// Os JS/WASM são validados antes de iniciar o motor; ROM é carregada via argv na inicialização.
+const SKY_REF='155cb39a6ec3e32d2fe92b3e2f6c31333b87bd56';
+const SKY_SOURCES=[
+  'https://cdn.jsdelivr.net/gh/skylersaleh/SkyEmu@'+SKY_REF+'/',
+  'https://raw.githubusercontent.com/skylersaleh/SkyEmu/'+SKY_REF+'/'
+];
+let skySource=SKY_SOURCES[0];
+// A URL aponta diretamente para o arquivo em jogos/, sem catálogo.
+const romNamePattern=/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,99}$/u;
+let ready=false, failed=false;
+let runtimeResolve;
+let nativeRomResolve;
+let nativeRomError=false;
+let preloadedRom=null;
+
+// Perfil visual dos controles nativos do SkyEmu, sem sobrepor botões HTML.
+// O SkyEmu guarda os ajustes em /offline/user_settings.bin (estrutura de 1024 bytes).
+// Depois que o IndexedDB é restaurado, verifica os valores EM TODA abertura.
+// Não usamos uma trava no localStorage: ela impedia recuperar configurações
+// revertidas pelo SkyEmu, especialmente após as trocas de jogos/cartuchos.
+function setInitialTouchProfile(){
+ try{
+  const path='/offline/user_settings.bin';
+  let data=null;
+  try{data=FS.readFile(path);}catch(e){}
+  let fresh=!data||data.byteLength!==1024;
+  if(fresh){
+   // Arquivo de configurações da versão de distribuição do SkyEmu (1024 bytes).
+   // Base v2: o próprio SkyEmu completa os campos das versões v3 e v4.
+   data=new Uint8Array(1024);
+   const d=new DataView(data.buffer);
+   d.setFloat32(4,0.80,true); // volume nativo padrão
+   d.setUint32(12,2,true); // settings_file_version
+   const rgb=[0x81,0x8F,0x38,0x64,0x7D,0x43,0x56,0x6D,0x3F,0x31,0x4A,0x2D];
+   for(let i=0;i<4;i++)d.setUint32(16+i*4,rgb[i*3]|rgb[i*3+1]<<8|rgb[i*3+2]<<16,true);
+   d.setFloat32(32,1,true); // ghosting
+   d.setFloat32(36,1,true); // color correction
+   d.setUint32(44,3,true); // screen shader
+   d.setUint32(56,1,true); // controles ocultos quando inativos (original)
+   d.setFloat32(60,0.50,true); // opacidade original
+   d.setUint32(64,1,true); // barra nativa
+   d.setFloat32(72,1,true); // escala original
+   d.setUint32(76,1,true); // turbo
+   d.setUint32(92,8080,true);
+   d.setUint32(100,1,true); // evitar sobreposição no retrato
+  }
+  const v=new DataView(data.buffer,data.byteOffset,data.byteLength);
+  const version=v.getUint32(12,true);
+  // Estrutura reconhecida nesta compilação; não mexer em dados inesperados.
+  if(version<2||version>4){console.warn('[Servidor-GBA] Preferências em formato anterior; mantendo os valores existentes.');return;}
+  const needsUpdate=fresh||v.getUint32(56,true)!==0||
+    Math.abs(v.getFloat32(60,true)-0.85)>0.001||
+    Math.abs(v.getFloat32(72,true)-0.80)>0.001;
+  if(!needsUpdate)return; // Já está correto; não faz gravação desnecessária.
+  v.setUint32(56,0,true); // Hide when inactive: desligado, sempre visíveis
+  v.setFloat32(60,0.85,true); // Opacity: 85%
+  v.setFloat32(72,0.70,true); // Scale: 70%
+  FS.writeFile(path,data);
+  // Persiste o perfil no IndexedDB. O arquivo é gerenciado pelo próprio SkyEmu.
+  setTimeout(()=>{
+   try{FS.syncfs(false,function(err){if(err)console.warn('[Servidor-GBA] Não foi possível guardar os controles:',err);});}
+   catch(e){console.warn('[Servidor-GBA] Salvamento dos controles:',e);}
+  },150);
+  console.log('[Servidor-GBA] Controles nativos ajustados: escala 0,80; opacidade 0,85; sempre visíveis.');
+ }catch(e){console.warn('[Servidor-GBA] Ajuste de controles indisponível; motor mantido intacto.',e);}
+}
+function hookTouchProfile(){
+ // A build oficial chama FS.syncfs(true) antes de recarregar as configurações.
+ // Interceptamos somente a restauração inicial; ROM, saves e core ficam intactos.
+ // Antes de o motor ler user_settings.bin, conferimos os três valores.
+ const nativeSync=FS.syncfs;
+ let armed=true;
+ FS.syncfs=function(populate,callback){
+  if(populate&&armed){
+   armed=false;
+   FS.syncfs=nativeSync;
+   return nativeSync.call(FS,populate,function(err){
+    if(!err)setInitialTouchProfile();
+    if(typeof callback==='function')callback(err);
+   });
+  }
+  return nativeSync.call(FS,populate,callback);
+ };
+}
+
+const nativeRomStarted=new Promise(resolve=>{nativeRomResolve=resolve});
+function reportSkyOutput(value,isError=false){
+ const message=String(value||'');
+ if(isError)console.error('[SkyEmu]',message);else console.log('[SkyEmu]',message);
+ if(/ERROR:\s*failed to load ROM/i.test(message)){
+  nativeRomError=true;
+  nativeRomResolve();
+ }else if(/Loading:\s*\//i.test(message)){
+  // O próprio motor informou que leu a ROM no sistema de arquivos em memória.
+  // Aguarda a finalização síncrona do carregamento, para detectar erros subsequentes.
+  setTimeout(()=>{if(!nativeRomError)nativeRomResolve()},350);
+ }
+}
+const engineReady=new Promise(resolve=>{runtimeResolve=resolve});
+// Evita uma promessa sem fim caso a inicialização do WebAssembly falhe sem erro visível.
+function deadline(promise, ms, message){
+ let timer;
+ return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(message)),ms)})])
+   .finally(()=>clearTimeout(timer));
+}
+async function fetchAsset(url,deadlineMs){
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),deadlineMs);
+ try{
+  const res=await fetch(url,{signal:controller.signal,cache:'force-cache',mode:'cors'});
+  if(!res.ok)throw Error('HTTP '+res.status);
+  return await res.arrayBuffer();
+ }finally{clearTimeout(timer)}
+}
+async function loadSkyEngine(){
+ let diagnostics=[];
+ for(let idx=0;idx<SKY_SOURCES.length;idx++){
+  const base=SKY_SOURCES[idx];
+  status(idx?'Tentando fonte alternativa do SkyEmu...':'Baixando motor SkyEmu...');
+  try{
+   // Não executa JavaScript remoto enquanto não tivermos o WebAssembly correspondente.
+   const [jsData,wasmData]=await Promise.all([
+    fetchAsset(base+'SkyEmu.js',30000),fetchAsset(base+'SkyEmu.wasm',45000)
+   ]);
+   const magic=new Uint8Array(wasmData,0,Math.min(4,wasmData.byteLength));
+   if(magic.length!==4||magic[0]!==0||magic[1]!==97||magic[2]!==115||magic[3]!==109)
+    throw Error('O arquivo WASM recebido não é válido.');
+   const code=new TextDecoder().decode(jsData);
+   if(!code.includes('sapp_js_add_dragndrop_listeners'))throw Error('A versão JavaScript recebida não corresponde ao motor esperado.');
+   skySource=base;
+   Module.wasmBinary=new Uint8Array(wasmData); // elimina a segunda busca de WASM
+   status('Inicializando SkyEmu...');
+   await new Promise((resolve,reject)=>{
+    const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+    const script=document.createElement('script');
+    script.src=url;script.async=true;
+    script.onload=()=>{URL.revokeObjectURL(url);resolve()};
+    script.onerror=()=>{URL.revokeObjectURL(url);reject(Error('Falha ao executar o JavaScript do motor.'))};
+    document.head.appendChild(script);
+   });
+   return;
+  }catch(e){
+   diagnostics.push('Fonte '+(idx+1)+': '+(e.name==='AbortError'?'tempo esgotado':e.message));
+   console.warn('[Servidor-GBA] Motor indisponível:',base,e);
+  }
+ }
+ throw Error('Não foi possível baixar o SkyEmu. '+diagnostics.join(' | ')+' Verifique a conexão ou o bloqueio das fontes externas.');
+}
+function status(value){if(!failed&&value)$('#loadStatus').textContent=value}
+function error(message){if(failed)return;failed=true;$('#loadStatus').textContent=message;$('#progress').hidden=true;$('#retry').hidden=false;console.error('[Servidor-GBA]',message)}
+function showGame(){ready=true;failed=false;$('#loading').hidden=true;document.getElementById('canvas').focus({preventScroll:true})}
+function gameInfo(){
+ // Exemplo: ?jogo=SMA2 carrega jogos/SMA2.gba (sem arquivo de catálogo).
+ let name=opts.get('jogo')||'SMA2';
+ if(/\.gba$/i.test(name))name=name.slice(0,-4);
+ if(!romNamePattern.test(name)||/[. ]$/.test(name)){
+  throw Error('Nome do jogo inválido. Use o nome do arquivo sem .gba, por exemplo: ?jogo=SMA2.');
+ }
+ return {file:name+'.gba',name};
+}
+async function bootGame(){
+ try{
+  const game=gameInfo();
+  document.title=game.name+' · Servidor-GBA';
+  status('Buscando '+game.name+'...');
+  const response=await fetch('./jogos/'+encodeURIComponent(game.file),{cache:'default'});
+  if(!response.ok)throw Error('Não encontrei jogos/'+game.file+' (HTTP '+response.status+'). Confira o nome do arquivo, inclusive maiúsculas/minúsculas.');
+  const bytes=new Uint8Array(await response.arrayBuffer());
+  if(!bytes.length)throw Error('O arquivo de jogo está vazio.');
+  // Ao contrário do método anterior, não simula um arrastar-e-soltar após iniciar.
+  // O SkyEmu suporta inicialização com caminho de ROM em argv[1].
+  // Stage via Emscripten preRun antes de o main() do motor iniciar: funciona sem
+  // depender dos eventos de drag/drop, que não são uniformes no Android.
+  preloadedRom={file:game.file,bytes};
+  Module.arguments=['/'+game.file];
+  Module.preRun=[function(){
+   if(!preloadedRom)throw Error('ROM não preparada.');
+   FS.writeFile('/'+preloadedRom.file,preloadedRom.bytes);
+   hookTouchProfile();
+   // Libera a referência JS; o emulador mantém os dados na memória virtual até o carregamento.
+   preloadedRom=null;
+  }];
+  status('Iniciando SkyEmu com '+game.name+'...');
+  await loadSkyEngine();
+  await deadline(engineReady,60000,'O SkyEmu não concluiu a inicialização.');
+  status('Abrindo '+game.name+' no SkyEmu...');
+  await deadline(nativeRomStarted,20000,'O SkyEmu abriu, mas não confirmou o carregamento do jogo. Tente recarregar ou abrir o arquivo pelo menu.');
+  if(nativeRomError)throw Error('SkyEmu recebeu o jogo, mas não conseguiu abrir a ROM.');
+  showGame();
+ }catch(e){error((e&&e.message)||String(e))}
+}
+// A compilação oficial web do SkyEmu usa este objeto global antes do SkyEmu.js.
+var Module={
+ canvas:$('#canvas'),
+ locateFile(name){return skySource+name},
+ print(text){reportSkyOutput(text)},
+ printErr(text){reportSkyOutput(text,true)},
+ onRuntimeInitialized(){runtimeResolve()},
+ setStatus(text){if(text&&text!=='Running...')status(text)},
+ monitorRunDependencies(){}
+};
+// Cartuchos NFC: o jogo vem de ?jogo=NOME_DO_ARQUIVO. O SkyEmu permanece intacto.
+// No aplicativo instalado, a tela cheia/horizontal vem do manifest.
+// No Chrome comum, a Fullscreen API exige um toque REAL do jogador.
+// pointerup (e não pointerdown) é o gesto com ativação em telas sensíveis ao toque.
+const mobileTouch=matchMedia('(pointer: coarse)').matches;
+let enteringFullscreen=false;
+function alreadyFullscreen(){
+ return !!(document.fullscreenElement||document.webkitFullscreenElement||
+          matchMedia('(display-mode: fullscreen)').matches);
+}
+async function enterGameFullscreen(){
+ if(!ready||modoConfiguracao||!mobileTouch||alreadyFullscreen()||enteringFullscreen)return;
+ enteringFullscreen=true;
+ try{
+  const element=document.documentElement;
+  if(!element.requestFullscreen) return;
+  // Esta chamada acontece diretamente no evento real do toque.
+  await element.requestFullscreen({navigationUI:'hide'});
+  if(screen.orientation && typeof screen.orientation.lock==='function'){
+   try{await screen.orientation.lock('landscape');}
+   catch(err){console.info('[Servidor-GBA] Rotação horizontal não autorizada neste navegador.',err);}
+  }
+ }catch(err){
+  console.info('[Servidor-GBA] Tela cheia requer autorização do navegador.',err);
+ }finally{
+  enteringFullscreen=false; // se falhar, um próximo toque poderá tentar novamente
+ }
+}
+document.addEventListener('pointerup',function(event){
+ if(event.pointerType==='touch') void enterGameFullscreen();
+}, {capture:true,passive:true});
+$('#retry').addEventListener('click',()=>location.reload());
+window.addEventListener('error',event=>{if(!ready)error('Falha ao iniciar o SkyEmu: '+(event.message||'erro no navegador'))});
+window.addEventListener('unhandledrejection',event=>{if(!ready)error('Falha no SkyEmu: '+String(event.reason?.message||event.reason))});
+// Os arquivos ficam apenas no cache do navegador, sem acréscimos ao repositório.
+// Se a CDN falhar, tenta o conteúdo bruto da mesma revisão do GitHub.
+bootGame();
+</script>
+</body>
+</html>
