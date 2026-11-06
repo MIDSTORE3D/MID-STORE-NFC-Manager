@@ -68,6 +68,7 @@ async function api(req,env,url){
   const c=await env.DB.prepare('SELECT id,game,status,created_at,activated_at FROM cartridges WHERE id=?').bind(id).first();return c?json({cartridge:c}):err('Cartucho não cadastrado.',404);
  }
  if(path==='/api/cartridges'&&method==='GET'){
+  if(u.role!=='admin')return err('Somente administrador.',403);
   const rows=await env.DB.prepare('SELECT id,game,status,created_at,activated_at FROM cartridges ORDER BY created_at DESC LIMIT 100').all();return json({cartridges:rows.results});
  }
  if(path==='/api/activate'&&method==='POST'){
@@ -78,6 +79,7 @@ async function api(req,env,url){
   return json({ok:true});
  }
  if(path==='/api/history'&&method==='GET'){
+  if(u.role!=='admin')return err('Somente administrador.',403);
   const rows=await env.DB.prepare(`SELECT a.created_at,a.action,a.cartridge_id,u.username,c.game FROM audit a LEFT JOIN users u ON a.user_id=u.id LEFT JOIN cartridges c ON c.id=a.cartridge_id ORDER BY a.id DESC LIMIT 50`).all();return json({history:rows.results});
  }
  if(u.role!=='admin')return err('Somente administrador.',403);
