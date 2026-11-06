@@ -1,0 +1,9 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "midstore-nfc-manager",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-06",
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
+  "d1_databases": [{ "binding": "DB", "database_name": "midstore-nfc", "database_id": "SUBSTITUA_PELO_ID_D1" }],
+  "vars": { "GAME_BASE_URL": "" }
+}

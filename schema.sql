@@ -1,0 +1,23 @@
+CREATE TABLE IF NOT EXISTS users (
+ id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+ salt TEXT NOT NULL, hash TEXT NOT NULL, iterations INTEGER NOT NULL,
+ role TEXT NOT NULL CHECK(role IN ('admin','seller')),
+ active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS sessions (
+ token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+ expires_at TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS cartridges (
+ id TEXT PRIMARY KEY, game TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'blocked' CHECK(status IN ('blocked','active')),
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, activated_at TEXT, activated_by TEXT REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS audit (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT REFERENCES users(id), cartridge_id TEXT REFERENCES cartridges(id),
+ action TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_audit_time ON audit(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cartridges_status ON cartridges(status);
+CREATE TABLE IF NOT EXISTS attempts (
+ key TEXT PRIMARY KEY, count INTEGER NOT NULL, window_start INTEGER NOT NULL
+);
