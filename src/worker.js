@@ -149,7 +149,9 @@ async function secureGame(req,env,url){
  if(filePath===''||filePath==='index.html'){
   if(url.searchParams.has('jogo')&&url.searchParams.get('jogo')!==c.game)return new Response('Jogo não autorizado para este cartucho.',{status:403});
   if(!url.searchParams.has('jogo'))return Response.redirect(`${url.origin}/gba/c/${id}/?jogo=${encodeURIComponent(c.game)}`,302);
-  assetPath='/gba/index.html';
+  // Cloudflare Static Assets pode redirecionar /gba/index.html para /gba/.
+  // Pedir diretamente /gba/ evita que o navegador perca o RG do cartucho.
+  assetPath='/gba/';
  }else if(filePath===`jogos/${encodeURIComponent(c.game)}.gba`){
   assetPath=`/gba/jogos/${encodeURIComponent(c.game)}.gba`;
  }else if(filePath==='icon.svg'||filePath==='manifest.webmanifest'){
