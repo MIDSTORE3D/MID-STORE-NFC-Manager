@@ -7,6 +7,6 @@
   "d1_databases": [{ "binding": "DB", "database_name": "midstore-nfc", "database_id": "6b8569d6-fbee-40d7-b331-cf4f251412cc" }],
   "vars": {
   "GAME_BASE_URL": "",
-  "SECURE_GBA_ENABLED": "false"
+  "SECURE_GBA_ENABLED": "true"
 }
 }
