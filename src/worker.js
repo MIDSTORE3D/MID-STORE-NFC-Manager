@@ -79,6 +79,35 @@ async function api(req,env,url){
   if(!result.meta.changes)return err('Cartucho inexistente ou já bloqueado.',409);
   await env.DB.prepare('INSERT INTO audit(user_id,cartridge_id,action) VALUES (?,?,?)').bind(u.id,id,'revoke').run();return json({ok:true});
  }
+ if(path==='/api/sellers'&&method==='GET'){
+  const rows=await env.DB.prepare(`SELECT u.id,u.username,u.active,u.created_at,
+   COUNT(a.id) AS activations, MAX(a.created_at) AS last_activation
+   FROM users u LEFT JOIN audit a ON a.user_id=u.id AND a.action='activate'
+   WHERE u.role='seller' GROUP BY u.id ORDER BY u.created_at DESC,u.username LIMIT 200`).all();
+  return json({sellers:rows.results});
+ }
+ if(path==='/api/sellers/status'&&method==='POST'){
+  const b=await body(req);
+  if(typeof b.id!=='string'||typeof b.active!=='boolean')return err('Dados inválidos.');
+  const target=await env.DB.prepare(`SELECT id,username,active FROM users WHERE id=? AND role='seller'`).bind(b.id).first();
+  if(!target)return err('Lojista não encontrado.',404);
+  if(Boolean(target.active)===b.active)return err('A conta já está nessa situação.',409);
+  await env.DB.prepare('UPDATE users SET active=? WHERE id=?').bind(b.active?1:0,b.id).run();
+  if(!b.active)await env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(b.id).run();
+  await env.DB.prepare('INSERT INTO audit(user_id,action) VALUES (?,?)').bind(u.id,`${b.active?'seller_enabled':'seller_disabled'}:${target.username}`).run();
+  return json({ok:true});
+ }
+ if(path==='/api/sellers/password'&&method==='POST'){
+  const b=await body(req);
+  if(typeof b.id!=='string'||typeof b.password!=='string'||b.password.length<12||b.password.length>128)return err('Informe senha com 12 a 128 caracteres.');
+  const target=await env.DB.prepare(`SELECT id,username FROM users WHERE id=? AND role='seller'`).bind(b.id).first();
+  if(!target)return err('Lojista não encontrado.',404);
+  const salt=randomHex(16),hash=await passwordHash(b.password,salt);
+  await env.DB.prepare('UPDATE users SET salt=?,hash=?,iterations=? WHERE id=?').bind(salt,hash,ITERATIONS,b.id).run();
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(b.id).run();
+  await env.DB.prepare('INSERT INTO audit(user_id,action) VALUES (?,?)').bind(u.id,`seller_password_reset:${target.username}`).run();
+  return json({ok:true});
+ }
  if(path==='/api/sellers'&&method==='POST'){
   const b=await body(req);if(!/^[a-z0-9._-]{3,32}$/i.test(b.username||'')||typeof b.password!=='string'||b.password.length<12||b.password.length>128)return err('Usuário inválido ou senha com menos de 12 caracteres.');
   const salt=randomHex(16),id=crypto.randomUUID(),hash=await passwordHash(b.password,salt);
