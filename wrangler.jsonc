@@ -4,6 +4,6 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-11-06",
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
-  "d1_databases": [{ "binding": "DB", "database_name": "midstore-nfc", "database_id": "SUBSTITUA_PELO_ID_D1" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "midstore-nfc", "database_id": "6b8569d6-fbee-40d7-b331-cf4f251412cc" }],
   "vars": { "GAME_BASE_URL": "" }
 }
